@@ -1,6 +1,6 @@
 # Warehouse Spatial Layout & Ergonomic Aisle Optimizer (CP-SAT)
 
-![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
 ![Google OR-Tools](https://img.shields.io/badge/Solver-Google%20OR--Tools%20CP--SAT-orange.svg)
 ![Paradigm](https://img.shields.io/badge/Paradigm-Combinatorial%20Optimization%20%7C%20MILP-success.svg)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)
@@ -129,7 +129,7 @@ cd warehouse-layout-optimizer
 pip install -r requirements.txt
 ```
 
-_(Requires `ortools>=9.8.0` and Python 3.9+.)_
+_(Requires `ortools>=9.8.0` and Python 3.10+.)_
 
 ### Running the Optimizer
 
