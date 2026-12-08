@@ -1,16 +1,20 @@
-from ortools.sat.python import cp_model
+import argparse
+import os
 import time
+
+from ortools.sat.python import cp_model
 
 # ---------------------------------------------------------
 # Callback Class: Real-time monitoring of Bounds & Progress
 # ---------------------------------------------------------
 class ProgressObserver(cp_model.CpSolverSolutionCallback):
-    def __init__(self, storage_vars, straight_vars, start_time, prefer_straight_paths, storage_weight=1):
+    def __init__(self, storage_vars, straight_vars, start_time, prefer_straight_paths, verbose=True):
         cp_model.CpSolverSolutionCallback.__init__(self)
         self.__storage_vars = storage_vars
         self.__straight_vars = straight_vars
         self.__start_time = start_time
         self.__prefer_straight = prefer_straight_paths
+        self.__verbose = verbose
         self.best_storage_count = -1
         self.best_straight_segments = -1
         self.last_upper_bound = float('inf')
@@ -40,19 +44,20 @@ class ProgressObserver(cp_model.CpSolverSolutionCallback):
                 self.best_straight_segments = max(self.best_straight_segments, current_straight)
             self.last_upper_bound = min(self.last_upper_bound, current_upper_bound)
 
-            if self.__prefer_straight:
-                print(
-                    f"[Time: {elapsed:5.1f}s] "
-                    f"Update -> Storage Units: {self.best_storage_count:3d} | "
-                    f"Objective Bound: {self.last_upper_bound:10.1f} | "
-                    f"Straight Segments: {self.best_straight_segments}"
-                )
-            else:
-                print(
-                    f"[Time: {elapsed:5.1f}s] "
-                    f"Update -> Storage Units: {self.best_storage_count:3d} | "
-                    f"Objective Bound: {self.last_upper_bound:10.1f}"
-                )
+            if self.__verbose:
+                if self.__prefer_straight:
+                    print(
+                        f"[Time: {elapsed:5.1f}s] "
+                        f"Update -> Storage Units: {self.best_storage_count:3d} | "
+                        f"Objective Bound: {self.last_upper_bound:10.1f} | "
+                        f"Straight Segments: {self.best_straight_segments}"
+                    )
+                else:
+                    print(
+                        f"[Time: {elapsed:5.1f}s] "
+                        f"Update -> Storage Units: {self.best_storage_count:3d} | "
+                        f"Objective Bound: {self.last_upper_bound:10.1f}"
+                    )
 
 
 # ---------------------------------------------------------
@@ -66,11 +71,20 @@ def optimize_warehouse_layout(
     prefer_straight_paths=True,
     continue_from_last_best=False,
     last_best_storage_count=0,
-    time_limit_seconds=60
+    time_limit_seconds=60,
+    num_workers=None,
+    verbose=True,
 ):
+    def log(*args, **kwargs):
+        if verbose:
+            print(*args, **kwargs)
+
+    if num_workers is not None and num_workers < 1:
+        raise ValueError("Error: num_workers must be a positive integer.")
+
     # 1. Environment Initialization
     if use_custom_blueprint:
-        print("\nInitializing custom warehouse blueprint with structural barriers...")
+        log("\nInitializing custom warehouse blueprint with structural barriers...")
         if not custom_blueprint:
             raise ValueError("Error: 'custom_blueprint' matrix must be provided if 'use_custom_blueprint' is True.")
         if any(not isinstance(row, str) or not row for row in custom_blueprint):
@@ -90,7 +104,7 @@ def optimize_warehouse_layout(
                 "Use '.', 'X', or 'D'."
             )
     else:
-        print(f"\nInitializing default empty warehouse ({default_rows}x{default_cols})...")
+        log(f"\nInitializing default empty warehouse ({default_rows}x{default_cols})...")
         if default_rows < 1 or default_cols < 1:
             raise ValueError("Error: default_rows and default_cols must be positive integers.")
         rows = default_rows
@@ -114,7 +128,7 @@ def optimize_warehouse_layout(
         )
 
     mode_label = "ENABLED (Minimize Corners / Maximize Straight Aisles)" if prefer_straight_paths else "DISABLED (Capacity Only)"
-    print(f"Straight Path Optimization: {mode_label}")
+    log(f"Straight Path Optimization: {mode_label}")
 
     start_time = time.time()
     model = cp_model.CpModel()
@@ -151,7 +165,7 @@ def optimize_warehouse_layout(
 
     # Theoretical Trivial Geometric Ceiling (Total cells - Door - Barriers)
     trivial_geometric_bound = (rows * cols) - 1 - barrier_count
-    print(f"Static Geometric Ceiling (Total Usable Cells): {trivial_geometric_bound} / {rows * cols}")
+    log(f"Static Geometric Ceiling (Total Usable Cells): {trivial_geometric_bound} / {rows * cols}")
 
     # 3. Door Origin Constraints
     model.Add(P[door_r, door_c] == 1)
@@ -205,17 +219,16 @@ def optimize_warehouse_layout(
     # 6. Hard Lower-Bound Cut (Solution B: Continue from Last Best Score)
     storage_vars_list = [S[r, c] for r in range(rows) for c in range(cols)]
     if continue_from_last_best and last_best_storage_count > 0:
-        print(
+        log(
             f"Hard Lower-Bound Cut ACTIVE: Enforcing total storage units >= {last_best_storage_count}"
         )
         model.Add(sum(storage_vars_list) >= last_best_storage_count)
     else:
-        print("Hard Lower-Bound Cut: DISABLED (Searching from scratch)")
+        log("Hard Lower-Bound Cut: DISABLED (Searching from scratch)")
 
     # 7. Objective Function (Hierarchical Multi-Objective Optimization)
     path_vars_list = [P[r, c] for r in range(rows) for c in range(cols)]
     straight_segment_vars = []
-    W_STORAGE = 100000
 
     if prefer_straight_paths:
         # Identify 3-cell collinear horizontal and vertical path segments
@@ -240,6 +253,13 @@ def optimize_warehouse_layout(
         W_STRAIGHT = 50
         W_PATH_PENALTY = 120
         W_DIST_PENALTY = 1
+        total_cells = rows * cols
+        max_secondary_swing = (
+            2 * W_STRAIGHT * total_cells
+            + W_PATH_PENALTY * total_cells
+            + W_DIST_PENALTY * (total_cells * (total_cells - 1) // 2)
+        )
+        W_STORAGE = max(100_000, max_secondary_swing + 1)
 
         model.Maximize(
             W_STORAGE * sum(storage_vars_list)
@@ -254,20 +274,25 @@ def optimize_warehouse_layout(
     # 8. Solver Configuration & Execution
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit_seconds
-    solver.parameters.num_search_workers = 8
-
-    observer = ProgressObserver(
-        storage_vars=storage_vars_list,
-        straight_vars=straight_segment_vars,
-        start_time=start_time,
-        prefer_straight_paths=prefer_straight_paths,
-        storage_weight=W_STORAGE if prefer_straight_paths else 1
+    solver.parameters.num_search_workers = (
+        num_workers if num_workers is not None else (os.cpu_count() or 1)
     )
-    print("\n--- Optimization Started (Real-Time Bound Telemetry) ---")
-    status = solver.Solve(model, observer)
+
+    log("\n--- Optimization Started (Real-Time Bound Telemetry) ---")
+    if verbose:
+        observer = ProgressObserver(
+            storage_vars=storage_vars_list,
+            straight_vars=straight_segment_vars,
+            start_time=start_time,
+            prefer_straight_paths=prefer_straight_paths,
+            verbose=True,
+        )
+        status = solver.Solve(model, observer)
+    else:
+        status = solver.Solve(model)
     end_time = time.time()
 
-    print(f"\nOptimization finished in {end_time - start_time:.2f} seconds.")
+    log(f"\nOptimization finished in {end_time - start_time:.2f} seconds.")
 
     # 9. Result Visualization (Human-Readable & Machine-Readable Formats)
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -278,19 +303,19 @@ def optimize_warehouse_layout(
 
         final_objective_bound = solver.BestObjectiveBound()
 
-        print(f"Status: {status_msg}")
-        print(f"🥇 Final Storage Units Placed: {total_storage} / {rows * cols}")
-        print(f"🎯 Final Solver Objective Bound: {final_objective_bound:.1f}")
+        log(f"Status: {status_msg}")
+        log(f"🥇 Final Storage Units Placed: {total_storage} / {rows * cols}")
+        log(f"🎯 Final Solver Objective Bound: {final_objective_bound:.1f}")
         if prefer_straight_paths:
-            print(f"📏 Ergonomic Telemetry: {total_straight} Straight Aisle Segments | {total_paths} Total Path Tiles\n")
+            log(f"📏 Ergonomic Telemetry: {total_straight} Straight Aisle Segments | {total_paths} Total Path Tiles\n")
         else:
-            print()
+            log()
 
         # 9A. Human-Readable Format
-        print("=========================================================")
-        print("1. HUMAN-READABLE VISUALIZATION")
-        print("Legend: [O] = Storage Unit, [.] = Path, [D] = Door, [X] = Barrier")
-        print("=========================================================\n")
+        log("=========================================================")
+        log("1. HUMAN-READABLE VISUALIZATION")
+        log("Legend: [O] = Storage Unit, [.] = Path, [D] = Door, [X] = Barrier")
+        log("=========================================================\n")
 
         machine_solved_rows = []
         machine_blueprint_rows = []
@@ -322,28 +347,28 @@ def optimize_warehouse_layout(
                     solved_row_chars.append(' ')
                     blueprint_row_chars.append('.')
 
-            print(human_row_str)
+            log(human_row_str)
             machine_solved_rows.append("".join(solved_row_chars))
             machine_blueprint_rows.append("".join(blueprint_row_chars))
 
         # 9B. Machine-Readable Array Format (Copy-Paste Ready)
-        print("\n=========================================================")
-        print("2. MACHINE-READABLE FORMAT (Copy-Paste Ready for Python)")
-        print("=========================================================\n")
+        log("\n=========================================================")
+        log("2. MACHINE-READABLE FORMAT (Copy-Paste Ready for Python)")
+        log("=========================================================\n")
 
-        print("# A) Reusable Floorplan Blueprint ('.'=Empty, 'X'=Barrier, 'D'=Door):")
-        print("    CUSTOM_BLUEPRINT = [")
+        log("# A) Reusable Floorplan Blueprint ('.'=Empty, 'X'=Barrier, 'D'=Door):")
+        log("    CUSTOM_BLUEPRINT = [")
         for i, row_str in enumerate(machine_blueprint_rows):
             comma = "," if i < len(machine_blueprint_rows) - 1 else ""
-            print(f'        "{row_str}"{comma}')
-        print("    ]\n")
+            log(f'        "{row_str}"{comma}')
+        log("    ]\n")
 
-        print("# B) Solved Layout Matrix ('O'=Storage, '.'=Path, 'X'=Barrier, 'D'=Door):")
-        print("    SOLVED_LAYOUT_MATRIX = [")
+        log("# B) Solved Layout Matrix ('O'=Storage, '.'=Path, 'X'=Barrier, 'D'=Door):")
+        log("    SOLVED_LAYOUT_MATRIX = [")
         for i, row_str in enumerate(machine_solved_rows):
             comma = "," if i < len(machine_solved_rows) - 1 else ""
-            print(f'        "{row_str}"{comma}')
-        print("    ]")
+            log(f'        "{row_str}"{comma}')
+        log("    ]")
 
         return {
             "status": "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE",
@@ -358,9 +383,9 @@ def optimize_warehouse_layout(
         }
 
     elif status == cp_model.INFEASIBLE:
-        print("Status: INFEASIBLE (Mathematically Impossible)")
+        log("Status: INFEASIBLE (Mathematically Impossible)")
         if continue_from_last_best:
-            print(
+            log(
                 f"⚠️ Diagnostic: Your hard-coded LAST_BEST_STORAGE_COUNT ({last_best_storage_count}) "
                 "exceeds the physical maximum capacity of this warehouse layout. "
                 "Please lower LAST_BEST_STORAGE_COUNT or set CONTINUE_FROM_LAST_BEST = False."
@@ -377,9 +402,9 @@ def optimize_warehouse_layout(
             "layout": None,
         }
     else:
-        print("No solution found within the specified time limit.")
+        log("No solution found within the specified time limit.")
         if continue_from_last_best:
-            print(
+            log(
                 f"⚠️ Diagnostic: Could not find a layout with >= {last_best_storage_count} units within {time_limit_seconds}s. "
                 "Try increasing TIME_LIMIT_SEC or lowering LAST_BEST_STORAGE_COUNT."
             )
@@ -423,7 +448,7 @@ if __name__ == "__main__":
     DEFAULT_COLS = 17
 
     # 5. Computational time limit in seconds
-    TIME_LIMIT_SEC = 900
+    TIME_LIMIT_SEC = 60
 
     # 6. Blueprint for custom layout (Used when USE_CUSTOM_BLUEPRINT is True):
     # '.' = Empty Space, 'X' = Barrier/Wall, 'D' = Main Door (Must have exactly one 'D')
@@ -438,15 +463,76 @@ if __name__ == "__main__":
     ]
 
     # =====================================================
-    # EXECUTION
+    # CLI ARGUMENT PARSING & EXECUTION
     # =====================================================
+    parser = argparse.ArgumentParser(
+        description="Warehouse Spatial Layout & Ergonomic Aisle Optimizer (CP-SAT)"
+    )
+    parser.add_argument(
+        "--rows",
+        type=int,
+        default=DEFAULT_ROWS,
+        help=f"Rows for default empty warehouse (default: {DEFAULT_ROWS})",
+    )
+    parser.add_argument(
+        "--cols",
+        type=int,
+        default=DEFAULT_COLS,
+        help=f"Columns for default empty warehouse (default: {DEFAULT_COLS})",
+    )
+    parser.add_argument(
+        "--time-limit",
+        type=float,
+        default=TIME_LIMIT_SEC,
+        help=f"Solver time limit in seconds (default: {TIME_LIMIT_SEC})",
+    )
+    parser.add_argument(
+        "--custom",
+        action=argparse.BooleanOptionalAction,
+        default=USE_CUSTOM_BLUEPRINT,
+        help="Use CUSTOM_BLUEPRINT instead of an empty rectangular warehouse",
+    )
+    parser.add_argument(
+        "--straight",
+        action=argparse.BooleanOptionalAction,
+        default=PREFER_STRAIGHT_PATHS,
+        help="Prioritize straight aisles and minimize corners (default: enabled)",
+    )
+    parser.add_argument(
+        "--min-storage",
+        type=int,
+        default=None,
+        help="Enforce a hard lower-bound cut on minimum storage units",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Number of parallel CP-SAT search workers (default: auto CPU count)",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress console telemetry and visualization output",
+    )
+    args = parser.parse_args()
+
+    use_min_storage = (
+        True if args.min_storage is not None else CONTINUE_FROM_LAST_BEST
+    )
+    min_storage_target = (
+        args.min_storage if args.min_storage is not None else LAST_BEST_STORAGE_COUNT
+    )
+
     optimize_warehouse_layout(
-        use_custom_blueprint=USE_CUSTOM_BLUEPRINT,
+        use_custom_blueprint=args.custom,
         custom_blueprint=CUSTOM_BLUEPRINT,
-        default_rows=DEFAULT_ROWS,
-        default_cols=DEFAULT_COLS,
-        prefer_straight_paths=PREFER_STRAIGHT_PATHS,
-        continue_from_last_best=CONTINUE_FROM_LAST_BEST,
-        last_best_storage_count=LAST_BEST_STORAGE_COUNT,
-        time_limit_seconds=TIME_LIMIT_SEC
+        default_rows=args.rows,
+        default_cols=args.cols,
+        prefer_straight_paths=args.straight,
+        continue_from_last_best=use_min_storage,
+        last_best_storage_count=min_storage_target,
+        time_limit_seconds=args.time_limit,
+        num_workers=args.workers,
+        verbose=not args.quiet,
     )

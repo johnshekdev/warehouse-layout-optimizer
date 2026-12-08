@@ -3,6 +3,8 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
 ![Google OR-Tools](https://img.shields.io/badge/Solver-Google%20OR--Tools%20CP--SAT-orange.svg)
 ![Paradigm](https://img.shields.io/badge/Paradigm-Combinatorial%20Optimization%20%7C%20MILP-success.svg)
+[![Tests](https://github.com/johnshekdev/warehouse-layout-optimizer/actions/workflows/tests.yml/badge.svg)](https://github.com/johnshekdev/warehouse-layout-optimizer/actions/workflows/tests.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/johnshekdev/warehouse-layout-optimizer/blob/main/demo_benchmark.ipynb)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)
 
 An open-source **2D Spatial Packing and Connected Pathfinding Optimizer** powered by **Google OR-Tools (CP-SAT)**. This research and planning tool maximizes storage unit density within grid-based floorplans with structural barriers and entry points while enforcing global path connectivity and favoring straight aisle geometry.
@@ -85,7 +87,7 @@ For every grid cell $(r, c)$:
 To favor straight corridors without ever sacrificing storage capacity, we link collinear path triplets:
 $$H_{r, c} \iff \big( P_{r, c-1} \land P_{r, c} \land P_{r, c+1} \big), \quad V_{r, c} \iff \big( P_{r-1, c} \land P_{r, c} \land P_{r+1, c} \big)$$
 
-We then maximize a weighted objective where $W_{\text{storage}} = 100,000 \gg W_{\text{straight}} = 50$ and $W_{\text{path}} = 120, W_{\text{dist}} = 1$:
+We then maximize a weighted objective where $W_{\text{storage}} = \max(100{,}000,\ \Delta_{\text{secondary,max}} + 1) \gg W_{\text{straight}} = 50$ and $W_{\text{path}} = 120, W_{\text{dist}} = 1$ (dynamically scaling $W_{\text{storage}}$ with grid size $R \times C$ so secondary penalties can never outweigh even a single storage unit):
 
 $$\max \ \mathcal{Z} = \underbrace{W_{\text{storage}} \sum_{r, c} S_{r, c}}_{\text{1. Primary: Max Capacity}} + \underbrace{W_{\text{straight}} \sum_{r, c} \left(H_{r, c} + V_{r, c}\right)}_{\text{2. Secondary: Straight Corridors}} - \underbrace{W_{\text{path}} \sum_{r, c} P_{r, c}}_{\text{3. Anti-Gaming Path Pruning}} - \underbrace{W_{\text{dist}} \sum_{r, c} D_{r, c}}_{\text{4. Shortest Access Tree}}$$
 
@@ -133,20 +135,26 @@ _(Requires `ortools>=9.8.0` and Python 3.10+.)_
 
 ### Running the Optimizer
 
-Modify the `CONFIGURATION BLOCK` at the bottom of `warehouse_optimizer.py` and run:
+Run with the default parameters in the `CONFIGURATION BLOCK` at the bottom of `warehouse_optimizer.py`, or override options directly via CLI flags:
 
 ```bash
+# Run using the configuration block defaults
 python warehouse_optimizer.py
+
+# Or override grid dimensions, mode, and solver time limit via CLI
+python warehouse_optimizer.py --rows 11 --cols 9 --time-limit 30
+python warehouse_optimizer.py --custom --time-limit 15
+python warehouse_optimizer.py --help
 ```
 
-When used from Python, `optimize_warehouse_layout(...)` returns a structured result containing the status, storage count, path count, objective values, blueprint, and solved layout.
+When imported in Python, `optimize_warehouse_layout(..., verbose=False)` suppresses console output and returns a structured dictionary containing the status, storage count, path count, objective values, blueprint, and solved layout.
 
 ### Customizing Floorplan Blueprints
 
-Set `USE_DEFAULT_LAYOUT = False` and draw your floorplan using standard ASCII characters (`'.'` = Empty Floor, `'X'` = Structural Pillar/Wall, `'D'` = Entry Door):
+Set `USE_CUSTOM_BLUEPRINT = True` and draw your floorplan using standard ASCII characters (`'.'` = Empty Floor, `'X'` = Structural Pillar/Wall, `'D'` = Entry Door):
 
 ```python
-USE_DEFAULT_LAYOUT = False
+USE_CUSTOM_BLUEPRINT = True
 PREFER_STRAIGHT_PATHS = True
 TIME_LIMIT_SEC = 60
 
@@ -167,12 +175,14 @@ CUSTOM_BLUEPRINT = [
 
 ```text
 warehouse-layout-optimizer/
-├── README.md                  # Architectural documentation & mathematical proofs
-├── warehouse_optimizer.py     # Core CP-SAT multi-objective optimization engine
-├── demo_benchmark.ipynb       # Interactive Google Colab notebook with visual outputs
-├── requirements.txt           # Python dependency specification (ortools)
-├── LICENSE                     # MIT license
-└── .gitignore                 # Standard Python & Jupyter artifact exclusions
+├── .github/workflows/tests.yml       # GitHub Actions CI test pipeline
+├── README.md                         # Architectural documentation & mathematical proofs
+├── warehouse_optimizer.py            # Core CP-SAT multi-objective optimization engine
+├── demo_benchmark.ipynb              # Interactive Google Colab notebook with visual outputs
+├── tests/test_warehouse_optimizer.py # Unit tests for solver correctness & validation
+├── requirements.txt                  # Python dependency specification (ortools)
+├── LICENSE                           # MIT license
+└── .gitignore                        # Standard Python & Jupyter artifact exclusions
 ```
 
 ## License
